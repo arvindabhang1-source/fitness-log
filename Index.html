@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Exercise & Diet Log</title>
+<style>
+  body { font-family: sans-serif; background: #f4f6f8; margin: 0; padding: 14px; color: #222; }
+  .card { max-width: 480px; margin: 0 auto; background: #fff; padding: 14px; border-radius: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+  h1 { font-size: 20px; margin: 0 0 10px; }
+  #errBox { display: none; background: #fee2e2; color: #991b1b; padding: 8px; border-radius: 8px; margin-bottom: 10px; font-size: 13px; }
+  .summary { background: #eef4ff; padding: 10px; border-radius: 8px; margin-bottom: 12px; font-size: 14px; line-height: 1.5; }
+  .done { color: #15803d; font-weight: bold; }
+  button { padding: 8px 11px; margin: 3px 4px 3px 0; border: none; border-radius: 8px; background: #2563eb; color: #fff; font-size: 14px; cursor: pointer; }
+  .diet { background: #16a34a; }
+  .gray { background: #4b5563; }
+  .row { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  select, input { padding: 8px; border: 1px solid #ccc; border-radius: 8px; font-size: 14px; }
+  #entry { flex: 1; min-width: 130px; }
+  #amount { width: 82px; }
+  .tabs { display: flex; gap: 6px; margin-top: 14px; }
+  .tab { flex: 1; background: #e5e7eb; color: #333; margin: 0; }
+  .tab.active { background: #111827; color: #fff; }
+  ul { list-style: none; padding: 0; margin-top: 10px; }
+  li { display: flex; justify-content: space-between; align-items: center; padding: 9px; margin-bottom: 7px; background: #f9fafb; border-left: 4px solid #2563eb; border-radius: 6px; font-size: 14px; }
+  li.diet-item { border-left-color: #16a34a; }
+  .time { display: block; font-size: 12px; color: #666; margin-top: 2px; }
+  .del { background: #ef4444; padding: 5px 9px; font-size: 12px; margin: 0 0 0 8px; }
+  #csvBox { display: none; width: 100%; height: 90px; margin-top: 8px; font-size: 12px; box-sizing: border-box; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Daily Exercise & Diet Log</h1>
+  <div id="errBox"></div>
+  <div id="summary" class="summary"></div>
+  <p><strong>Quick Add:</strong></p>
+  <div id="presetList"></div>
+  <p><strong>Add your own:</strong></p>
+  <div class="row">
+    <select id="type"><option value="Exercise">Exercise</option><option value="Diet">Diet</option></select>
+    <input id="entry" type="text" placeholder="Activity or meal">
+    <input id="amount" type="number" placeholder="Min / Cal">
+  </div>
+  <div style="margin-top:6px;">
+    <button type="button" onclick="addCustomLog()">Add</button>
+    <button type="button" class="gray" onclick="savePreset()">+ Save as Quick</button>
+  </div>
+  <div class="tabs">
+    <button type="button" class="tab active" onclick="setFilter('All', this)">All</button>
+    <button type="button" class="tab" onclick="setFilter('Today', this)">Today</button>
+    <button type="button" class="tab" onclick="setFilter('Exercise', this)">Exercise</button>
+    <button type="button" class="tab" onclick="setFilter('Diet', this)">Diet</button>
+  </div>
+  <ul id="logList"></ul>
+  <div style="margin-top:12px;">
+    <button type="button" class="gray" onclick="exportCSV()">Export CSV</button>
+    <button type="button" class="gray" onclick="copyBackup()">Copy Backup</button>
+    <button type="button" class="gray" onclick="restoreBackup()">Restore</button>
+  </div>
+  <textarea id="csvBox" readonly></textarea>
+</div>
+<script>
+window.onerror = function(msg, s, line) {
+  var b = document.getElementById("errBox");
+  b.style.display = "block";
+  b.textContent = "Error line " + line + ": " + msg;
+};
+function safeGet(k, fb) { try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : fb; } catch (e) { return fb; } }
+function safeSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+var logs = safeGet("fitnessLogs", []);
+if (!Array.isArray(logs)) logs = [];
+var presets = safeGet("fitnessPresets", [
+  { type: "Exercise", text: "Walk", amount: 20 },
+  { type: "Exercise", text: "Stretching", amount: 15 },
+  { type: "Diet", text: "Oatmeal & Fruit", amount: 300 },
+  { type: "Diet", text: "Balanced Meal", amount: 500 }
+]);
+if (!Array.isArray(presets)) presets = [];
+var currentFilter = "All";
+
+function getStreak() {
+  var days = {};
+  logs.forEach(function(l) {
+    if (!l || !l.date) return;
+    if (!days[l.date]) days[l.date] = { ex: 0, di: 0 };
+    if (l.type === "Exercise") days[l.date].ex++;
+    if (l.type === "Diet") days[l.date].di++;
+  });
+  function met(d) { return days[d] && days[d].ex >= 1 && days[d].di >= 1; }
+  var streak = 0, d = new Date();
+  if (!met(d.toDateString())) d.setDate(d.getDate() - 1);
+  while (met(d.toDateString())) { streak++; d.setDate(d.getDate() - 1); }
+  return streak;
+}
+
+function renderPresets() {
+  var box = document.getElementById("presetList");
+  box.innerHTML = "";
+  presets.forEach(function(p, i) {
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = p.type === "Diet" ? "diet" : "";
+    var amt = Number(p.amount) || 0;
+    var unit = p.type === "Exercise" ? "m" : "cal";
+    btn.textContent = "+ " + p.text + (amt > 0 ? " (" + amt + unit + ")" : "");
+    btn.onclick = function() { saveLog(p.type, p.text, amt); };
+    var x = document.createElement("span");
+    x.textContent = " x";
+    x.style.marginLeft = "6px";
+    x.onclick = function(e) { e.stopPropagation(); presets.splice(i, 1); safeSet("fitnessPresets", presets); renderPresets(); };
+    btn.appendChild(x);
+    box.appendChild(btn);
+  });
+}
+
+function setFilter(f, el) {
+  currentFilter = f;
+  document.querySelectorAll(".tab").forEach(function(b) { b.classList.remove("active"); });
+  el.classList.add("active");
+  renderLogs();
+}
+
+function renderLogs() {
+  var list = document.getElementById("logList");
+  list.innerHTML = "";
+  var today = new Date().toDateString(), exToday = 0, diToday = 0, minToday = 0, calToday = 0;
+  logs.forEach(function(l, i) {
+    if (!l) return;
+    var amt = Number(l.amount) || 0;
+    if (l.date === today) {
+      if (l.type === "Exercise") { exToday++; minToday += amt; }
+      if (l.type === "Diet") { diToday++; calToday += amt; }
+    }
+    if (currentFilter === "Today" && l.date !== today) return;
+    if (currentFilter === "Exercise" && l.type !== "Exercise") return;
+    if (currentFilter === "Diet" && l.type !== "Diet") return;
+    var li = document.createElement("li");
+    if (l.type === "Diet") li.className = "diet-item";
+    var info = document.createElement("div");
+    var strong = document.createElement("strong");
+    strong.textContent = l.type + ": ";
+    var unit = l.type === "Exercise" ? " min" : " cal";
+    var label = l.text + (amt > 0 ? " (" + amt + unit + ")" : "");
+    var t = document.createElement("span");
+    t.className = "time";
+    t.textContent = l.time || "";
+    info.appendChild(strong);
+    info.appendChild(document.createTextNode(label));
+    info.appendChild(t);
+    var del = document.createElement("button");
+    del.type = "button";
+    del.className = "del";
+    del.textContent = "Delete";
+    del.onclick = function() { logs.splice(i, 1); safeSet("fitnessLogs", logs); renderLogs(); };
+    li.appendChild(info);
+    li.appendChild(del);
+    list.appendChild(li);
+  });
+  var s = getStreak(), ok = exToday >= 1 && diToday >= 1, sum = document.getElementById("summary");
+  sum.innerHTML = "<strong>Today:</strong> " + exToday + " Exercise (" + minToday + " min) · " +
+    diToday + " Diet (" + calToday + " cal)<br>" +
+    "<span class='" + (ok ? "done" : "") + "'>Streak: " + s + (s === 1 ? " day" : " days") +
+    (ok ? " - Daily goal met!" : " - Log 1 Exercise & 1 Diet today") + "</span>";
+}
+
+function saveLog(type, text, amount) {
+  var now = new Date();
+  var t = now.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  logs.unshift({ type: type, text: text, amount: Number(amount) || 0, time: t, date: now.toDateString() });
+  safeSet("fitnessLogs", logs);
+  renderLogs();
+}
+
+function addCustomLog() {
+  var el = document.getElementById("entry"), amtEl = document.getElementById("amount"), txt = el.value.trim();
+  if (!txt) return;
+  saveLog(document.getElementById("type").value, txt, amtEl.value);
+  el.value = "";
+  amtEl.value = "";
+}
+
+function savePreset() {
+  var el = document.getElementById("entry"), amtEl = document.getElementById("amount"), txt = el.value.trim();
+  if (!txt) return;
+  presets.push({ type: document.getElementById("type").value, text: txt, amount: Number(amtEl.value) || 0 });
+  safeSet("fitnessPresets", presets);
+  el.value = "";
+  amtEl.value = "";
+  renderPresets();
+}
+
+function exportCSV() {
+  var csv = "Time,Type,Entry,Amount\n";
+  logs.forEach(function(l) {
+    csv += '"' + String(l.time || "").replace(/"/g, '""') + '",' + l.type + ',"' + String(l.text || "").replace(/"/g, '""') + '",' + (Number(l.amount) || 0) + "\n";
+  });
+  var box = document.getElementById("csvBox");
+  box.style.display = "block";
+  box.value = csv;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(csv).then(function() {
+      alert("CSV copied! You can also copy it from the box below.");
+    }).catch(function() {});
+  }
+}
+
+function copyBackup() {
+  var data = JSON.stringify({ logs: logs, presets: presets });
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(data).then(function() { alert("Backup copied!"); }).catch(function() { prompt("Copy this backup:", data); });
+  } else { prompt("Copy this backup:", data); }
+}
+
+function restoreBackup() {
+  var txt = prompt("Paste your saved backup text:");
+  if (!txt) return;
+  try {
+    var p = JSON.parse(txt);
+    if (Array.isArray(p.logs)) logs = p.logs;
+    if (Array.isArray(p.presets)) presets = p.presets;
+    safeSet("fitnessLogs", logs); safeSet("fitnessPresets", presets);
+    renderPresets(); renderLogs();
+    alert("Backup restored!");
+  } catch (e) { alert("Invalid backup text."); }
+}
+
+renderPresets();
+renderLogs();
+</script>
+</body>
+</html>
